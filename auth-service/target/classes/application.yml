@@ -15,7 +15,7 @@ spring:
     properties:
       hibernate:
         dialect: org.hibernate.dialect.PostgreSQLDialect
-        default_schema: auth
+        default_schema: public
         format_sql: true
   
   kafka:
@@ -32,10 +32,13 @@ jwt:
   secret: webtrak-auth-service-secret-key-2024-very-secure-shared-across-services
   expiration: 86400000 # 24 hours in milliseconds
 
-# User Service Configuration (for credential validation)
-user-service:
-  url: http://localhost:8081
-  endpoint: /api/users/validate-credentials
+# Admin User Configuration (for first-time setup)
+admin:
+  email: admin@webtrak.com
+  password: Admin@123
+  employeeId: ADMIN001
+
+# User Service Configuration removed - all operations are now in auth-service
 
 springdoc:
   api-docs:

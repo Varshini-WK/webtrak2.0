@@ -1,6 +1,10 @@
+com\webtrak\auth_service\config\DataInitializer.class
 com\webtrak\auth_service\dto\request\SignupRequest.class
 com\webtrak\auth_service\dto\request\CreateUserRequest.class
+com\webtrak\auth_service\entity\Role$RoleBuilder.class
 com\webtrak\auth_service\dto\response\UserResponse.class
+com\webtrak\auth_service\entity\User.class
+com\webtrak\auth_service\security\JwtAuthenticationFilter.class
 com\webtrak\auth_service\service\AuthService.class
 com\webtrak\auth_service\exception\UnauthorizedException.class
 com\webtrak\auth_service\exception\ErrorResponse.class
@@ -15,10 +19,14 @@ com\webtrak\auth_service\exception\ErrorResponse$ErrorResponseBuilder.class
 com\webtrak\auth_service\dto\request\LoginRequest.class
 com\webtrak\auth_service\dto\response\LoginResponse$LoginResponseBuilder.class
 com\webtrak\auth_service\util\JwtUtil.class
+com\webtrak\auth_service\config\PasswordEncoderConfig.class
+com\webtrak\auth_service\entity\Role.class
 com\webtrak\auth_service\enum_\UserType.class
 com\webtrak\auth_service\dto\response\SignupResponse$SignupResponseBuilder.class
 com\webtrak\auth_service\dto\response\LoginResponse.class
 com\webtrak\auth_service\dto\response\UserInfoResponse.class
+com\webtrak\auth_service\repository\UserRepository.class
+com\webtrak\auth_service\entity\User$UserBuilder.class
 com\webtrak\auth_service\AuthServiceApplication.class
 com\webtrak\auth_service\exception\GlobalExceptionHandler.class
-com\webtrak\auth_service\config\RestTemplateConfig.class
+com\webtrak\auth_service\repository\RoleRepository.class
