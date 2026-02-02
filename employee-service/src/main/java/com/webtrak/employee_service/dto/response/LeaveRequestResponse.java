@@ -28,6 +28,10 @@ public class LeaveRequestResponse {
     private String comments;
     private RequestStatus status;
     private String referenceFileUrl;
+    private Long approverId;
+    private String approverType;
+    private String rejectionMessage;
+    private LocalDateTime approvedAt;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

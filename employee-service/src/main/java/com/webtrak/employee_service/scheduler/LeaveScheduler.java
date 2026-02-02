@@ -1,12 +1,9 @@
 package com.webtrak.employee_service.scheduler;
 
-import com.webtrak.employee_service.entity.LeaveApproval;
-import com.webtrak.employee_service.entity.LeaveRequest;
+import com.webtrak.employee_service.entity.Leave;
 import com.webtrak.employee_service.enum_.LeaveType;
 import com.webtrak.employee_service.enum_.RequestStatus;
-import com.webtrak.employee_service.repository.LeaveApprovalRepository;
-import com.webtrak.employee_service.repository.LeaveRequestRepository;
-import com.webtrak.employee_service.service.LeaveService;
+import com.webtrak.employee_service.repository.LeaveRepository;
 import com.webtrak.employee_service.util.KafkaProducerUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -15,6 +12,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
 
@@ -26,9 +24,7 @@ import java.util.List;
 @Slf4j
 public class LeaveScheduler {
 
-    private final LeaveRequestRepository leaveRequestRepository;
-    private final LeaveApprovalRepository leaveApprovalRepository;
-    private final LeaveService leaveService;
+    private final LeaveRepository leaveRepository;
     private final KafkaProducerUtil kafkaProducerUtil;
 
     /**
@@ -66,36 +62,32 @@ public class LeaveScheduler {
         log.info("Running scheduled job: Auto approve leaves");
 
         LocalDate today = LocalDate.now();
-        List<LeaveRequest> pendingRequests = leaveRequestRepository.findPendingRequestsStartingToday(
+        List<Leave> pendingLeaves = leaveRepository.findPendingLeavesStartingToday(
                 today,
                 RequestStatus.PENDING,
                 Arrays.asList(LeaveType.LEAVE, LeaveType.WFH)
         );
 
-        for (LeaveRequest request : pendingRequests) {
-            // Check if manager has approved
-            List<LeaveApproval> managerApprovals = leaveApprovalRepository.findByRequestId(request.getId())
-                    .stream()
-                    .filter(a -> a.getApproverType().equals("MANAGER") && a.getIsApproved())
-                    .toList();
+        for (Leave leave : pendingLeaves) {
+            // Check if manager has approved (approver_type = MANAGER)
+            boolean hasManagerApproval = leave.getApproverType() != null && 
+                                         leave.getApproverType().equals("MANAGER");
 
             // If no manager approval, auto-approve
-            if (managerApprovals.isEmpty()) {
-                LeaveApproval autoApproval = LeaveApproval.builder()
-                        .requestId(request.getId())
-                        .approverId(0L) // SYSTEM
-                        .approverType("SYSTEM")
-                        .isApproved(true)
-                        .build();
-                leaveApprovalRepository.save(autoApproval);
+            if (!hasManagerApproval) {
+                leave.setApproverId(0L); // SYSTEM
+                leave.setApproverType("SYSTEM");
+                leave.setStatus(RequestStatus.APPROVED);
+                leave.setApprovedAt(LocalDateTime.now());
+                leaveRepository.save(leave);
 
                 kafkaProducerUtil.sendMessage("leave.auto.approved",
-                        request.getId().toString(),
+                        leave.getId().toString(),
                         "Leave auto-approved by default");
             }
         }
 
-        log.info("Auto approval completed for {} requests", pendingRequests.size());
+        log.info("Auto approval completed for {} requests", pendingLeaves.size());
     }
 
     /**
@@ -108,22 +100,22 @@ public class LeaveScheduler {
         log.info("Running scheduled job: Send leave reminders");
 
         LocalDate today = LocalDate.now();
-        List<LeaveRequest> pendingRequests = leaveRequestRepository.findPendingRequestsStartingToday(
+        List<Leave> pendingLeaves = leaveRepository.findPendingLeavesStartingToday(
                 today,
                 RequestStatus.PENDING,
                 Arrays.asList(LeaveType.LEAVE, LeaveType.WFH)
         );
 
-        for (LeaveRequest request : pendingRequests) {
+        for (Leave leave : pendingLeaves) {
             // Find managers who haven't approved
             // This would require allocation-service integration to find project managers
             // For now, publish event
             kafkaProducerUtil.sendMessage("leave.reminder",
-                    request.getId().toString(),
+                    leave.getId().toString(),
                     "Reminder: Leave request pending approval");
         }
 
-        log.info("Leave reminders sent for {} requests", pendingRequests.size());
+        log.info("Leave reminders sent for {} requests", pendingLeaves.size());
     }
 }
 

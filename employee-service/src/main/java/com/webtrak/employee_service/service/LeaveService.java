@@ -1,18 +1,15 @@
 package com.webtrak.employee_service.service;
-//import com.webtrak.employee_service.repository;
+
 import com.webtrak.employee_service.dto.request.ApproveLeaveRequest;
 import com.webtrak.employee_service.dto.request.CreateLeaveRequest;
 import com.webtrak.employee_service.dto.response.LeaveBalanceResponse;
 import com.webtrak.employee_service.dto.response.LeaveRequestResponse;
-import com.webtrak.employee_service.entity.LeaveApproval;
-import com.webtrak.employee_service.entity.LeaveBalance;
-import com.webtrak.employee_service.entity.LeaveRequest;
-import com.webtrak.employee_service.entity.LeaveTransaction;
+import com.webtrak.employee_service.entity.Leave;
 import com.webtrak.employee_service.enum_.LeaveType;
 import com.webtrak.employee_service.enum_.RequestStatus;
 import com.webtrak.employee_service.exception.ResourceNotFoundException;
 import com.webtrak.employee_service.exception.UnauthorizedException;
-import com.webtrak.employee_service.repository.*;
+import com.webtrak.employee_service.repository.LeaveRepository;
 import com.webtrak.employee_service.util.KafkaProducerUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -24,36 +21,41 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.DayOfWeek;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
 
 /**
  * Leave Service
- * Handles leave requests, approvals, and balance management
+ * Handles leave requests, approvals, and balance management using consolidated Leave entity
  */
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class LeaveService {
 
-
-    private final LeaveRequestRepository leaveRequestRepository;
-    private final LeaveBalanceRepository leaveBalanceRepository;
-    private final LeaveTransactionRepository leaveTransactionRepository;
-    private final LeaveApprovalRepository leaveApprovalRepository;
+    private final LeaveRepository leaveRepository;
     private final KafkaProducerUtil kafkaProducerUtil;
+
+    // Monthly leave allocation (1.5 days per month)
+    private static final double MONTHLY_LEAVE_ALLOCATION = 1.5;
+    // Maximum borrow limit
+    private static final double MAX_BORROW_LIMIT = -3.0;
 
     /**
      * Create leave request
      * All employees can apply for leave
+     * userId MUST come from JWT token (auth-service userId), never from database lookup
      */
     @Transactional
-    public LeaveRequestResponse createLeaveRequest(CreateLeaveRequest request, String email) {
-        log.info("Creating leave request for user email: {}", email);
+    public LeaveRequestResponse createLeaveRequest(CreateLeaveRequest request, Long jwtUserId) {
+        log.info("Creating leave request - JWT userId: {}", jwtUserId);
 
-        // TEMP mapping (until user-service integration)
-        Long userId = email.hashCode() & 0xfffffffL;
+        // CRITICAL: Use JWT userId directly - do NOT lookup or transform
+        // This ensures Leave.userId always matches auth-service userId
+        Long userId = jwtUserId;
+        
         // Validate dates
         if (request.getToDate().isBefore(request.getFromDate())) {
             throw new IllegalArgumentException("End date must be after start date");
@@ -65,7 +67,7 @@ public class LeaveService {
         }
 
         // Check for overlapping pending/approved requests
-        List<LeaveRequest> overlapping = leaveRequestRepository.findOverlappingRequests(
+        List<Leave> overlapping = leaveRepository.findOverlappingLeaves(
                 userId,
                 request.getFromDate(),
                 request.getToDate(),
@@ -76,19 +78,18 @@ public class LeaveService {
             throw new IllegalArgumentException("Cannot apply if another pending/approved leave exists for same period");
         }
 
-        // Validate leave balance (can borrow up to -3 days)
+        // Calculate leave days
         double leaveDays = calculateLeaveDays(request.getFromDate(), request.getToDate(), request.getIsHalfDay());
+
+        // Validate leave balance (can borrow up to -3 days)
         double currentBalance = getCurrentLeaveBalance(userId);
-        if (currentBalance - leaveDays < -3.0) {
+        if (currentBalance - leaveDays < MAX_BORROW_LIMIT) {
             throw new IllegalArgumentException("Leave balance insufficient. Can borrow up to -3 days maximum.");
         }
 
-        // WFH not allowed if employee is on bench (unless HR) - This would require allocation-service integration
-        // For now, basic validation
-
-        // Create leave request
-        LeaveRequest leaveRequest = LeaveRequest.builder()
-                .userId(userId)
+        // Create leave request - ALWAYS use JWT userId
+        Leave leave = Leave.builder()
+                .userId(userId)  // JWT userId from auth-service
                 .leaveType(request.getLeaveType())
                 .fromDate(request.getFromDate())
                 .toDate(request.getToDate())
@@ -96,17 +97,21 @@ public class LeaveService {
                 .comments(request.getComments())
                 .referenceFileUrl(request.getReferenceFileUrl())
                 .status(RequestStatus.PENDING)
+                .leaveDays(leaveDays)
                 .build();
 
-        LeaveRequest savedRequest = leaveRequestRepository.save(leaveRequest);
+        // Log before save to verify userId
+        log.info("JWT userId: {}, Leave.userId before save: {}", jwtUserId, leave.getUserId());
+
+        Leave savedLeave = leaveRepository.save(leave);
 
         // Publish event to notify managers and HR
         kafkaProducerUtil.sendMessage("leave.requested",
-                savedRequest.getId().toString(),
-                "Leave request created: " + savedRequest.getId());
+                savedLeave.getId().toString(),
+                "Leave request created: " + savedLeave.getId());
 
-        log.info("Leave request created successfully with ID: {}", savedRequest.getId());
-        return mapToResponse(savedRequest);
+        log.info("Leave request created successfully with ID: {}", savedLeave.getId());
+        return mapToResponse(savedLeave);
     }
 
     /**
@@ -114,68 +119,60 @@ public class LeaveService {
      * Two-level approval: Manager → HR (final)
      */
     @Transactional
-    public LeaveRequestResponse approveLeaveRequest(Long requestId, ApproveLeaveRequest request, Long approverId, String approverType) {
-        log.info("Processing leave approval for request ID: {} by {} {}", requestId, approverType, approverId);
+    public LeaveRequestResponse approveLeaveRequest(Long leaveId, ApproveLeaveRequest request, Long approverId, String approverType) {
+        log.info("Processing leave approval for leave ID: {} by {} {}", leaveId, approverType, approverId);
 
-        LeaveRequest leaveRequest = leaveRequestRepository.findById(requestId)
-                .orElseThrow(() -> new ResourceNotFoundException("Leave request not found with ID: " + requestId));
+        Leave leave = leaveRepository.findById(leaveId)
+                .orElseThrow(() -> new ResourceNotFoundException("Leave request not found with ID: " + leaveId));
 
         // Self-approval not allowed
-        if (leaveRequest.getUserId().equals(approverId)) {
+        if (leave.getUserId().equals(approverId)) {
             throw new UnauthorizedException("Self-approval not allowed");
         }
 
         // Check if already approved/rejected by same person
-        LeaveApproval existingApproval = leaveApprovalRepository
-                .findByRequestIdAndApprover(requestId, approverId, approverType)
-                .orElse(null);
-
-        if (existingApproval != null) {
+        if (leave.getApproverId() != null && leave.getApproverId().equals(approverId) && 
+            leave.getApproverType() != null && leave.getApproverType().equals(approverType)) {
             throw new IllegalArgumentException("Cannot approve/reject same request twice by same person");
         }
 
         // If HR rejects, no one else can approve (except HR can change it)
-        if (leaveRequest.getStatus() == RequestStatus.REJECTED && !approverType.equals("HR")) {
+        if (leave.getStatus() == RequestStatus.REJECTED && !approverType.equals("HR")) {
             throw new UnauthorizedException("Request already rejected by HR. Only HR can change it.");
         }
 
-        // Create approval record
-        LeaveApproval approval = LeaveApproval.builder()
-                .requestId(requestId)
-                .approverId(approverId)
-                .approverType(approverType)
-                .projectId(request.getProjectId())
-                .isApproved(request.getIsApproved())
-                .rejectionMessage(request.getIsApproved() ? null : request.getRejectionMessage())
-                .build();
-
-        leaveApprovalRepository.save(approval);
+        // Update approval fields
+        leave.setApproverId(approverId);
+        leave.setApproverType(approverType);
+        leave.setProjectId(request.getProjectId());
 
         // HR has final authority
         if (approverType.equals("HR")) {
             if (request.getIsApproved()) {
-                leaveRequest.setStatus(RequestStatus.APPROVED);
-                // Deduct leave from balance
-                deductLeaveBalance(leaveRequest);
+                leave.setStatus(RequestStatus.APPROVED);
+                leave.setApprovedAt(LocalDateTime.now());
+                leave.setRejectionMessage(null);
             } else {
-                leaveRequest.setStatus(RequestStatus.REJECTED);
+                leave.setStatus(RequestStatus.REJECTED);
+                leave.setApprovedAt(LocalDateTime.now());
                 if (request.getRejectionMessage() == null || request.getRejectionMessage().isEmpty()) {
                     throw new IllegalArgumentException("Rejection requires a message");
                 }
+                leave.setRejectionMessage(request.getRejectionMessage());
             }
         } else if (approverType.equals("MANAGER")) {
-            // Manager approval - check if all managers approved (one per project is sufficient)
-            // For now, keep status as PENDING until HR approves
+            // Manager approval - keep status as PENDING until HR approves
+            // Store manager approval info but don't change status
         }
 
-        LeaveRequest updatedRequest = leaveRequestRepository.save(leaveRequest);
+        Leave updatedLeave = leaveRepository.save(leave);
 
         // Publish event
         kafkaProducerUtil.sendMessage("leave.approved",
-                updatedRequest.getId().toString(),
+                updatedLeave.getId().toString(),
                 "Leave request " + (request.getIsApproved() ? "approved" : "rejected") + " by " + approverType);
 
-        return mapToResponse(updatedRequest);
+        return mapToResponse(updatedLeave);
     }
 
     /**
@@ -183,30 +180,34 @@ public class LeaveService {
      * Employee can update only own pending requests
      */
     @Transactional
-    public LeaveRequestResponse updateLeaveRequest(Long requestId, CreateLeaveRequest request, Long userId) {
-        log.info("Updating leave request ID: {}", requestId);
+    public LeaveRequestResponse updateLeaveRequest(Long leaveId, CreateLeaveRequest request, Long userId) {
+        log.info("Updating leave request ID: {}", leaveId);
 
-        LeaveRequest leaveRequest = leaveRequestRepository.findById(requestId)
-                .orElseThrow(() -> new ResourceNotFoundException("Leave request not found with ID: " + requestId));
+        Leave leave = leaveRepository.findById(leaveId)
+                .orElseThrow(() -> new ResourceNotFoundException("Leave request not found with ID: " + leaveId));
 
         // Can update only own pending requests
-        if (!leaveRequest.getUserId().equals(userId)) {
+        if (!leave.getUserId().equals(userId)) {
             throw new UnauthorizedException("You can only update your own requests");
         }
 
-        if (leaveRequest.getStatus() != RequestStatus.PENDING) {
+        if (leave.getStatus() != RequestStatus.PENDING) {
             throw new IllegalArgumentException("Can update only pending requests");
         }
 
-        // Update fields
-        leaveRequest.setFromDate(request.getFromDate());
-        leaveRequest.setToDate(request.getToDate());
-        leaveRequest.setIsHalfDay(request.getIsHalfDay());
-        leaveRequest.setComments(request.getComments());
-        leaveRequest.setReferenceFileUrl(request.getReferenceFileUrl());
+        // Recalculate leave days
+        double leaveDays = calculateLeaveDays(request.getFromDate(), request.getToDate(), request.getIsHalfDay());
 
-        LeaveRequest updatedRequest = leaveRequestRepository.save(leaveRequest);
-        return mapToResponse(updatedRequest);
+        // Update fields
+        leave.setFromDate(request.getFromDate());
+        leave.setToDate(request.getToDate());
+        leave.setIsHalfDay(request.getIsHalfDay());
+        leave.setComments(request.getComments());
+        leave.setReferenceFileUrl(request.getReferenceFileUrl());
+        leave.setLeaveDays(leaveDays);
+
+        Leave updatedLeave = leaveRepository.save(leave);
+        return mapToResponse(updatedLeave);
     }
 
     /**
@@ -214,21 +215,31 @@ public class LeaveService {
      * Employee can delete own pending requests, HR can delete any
      */
     @Transactional
-    public void deleteLeaveRequest(Long requestId, Long userId, boolean isHR) {
-        log.info("Deleting leave request ID: {}", requestId);
+    public void deleteLeaveRequest(Long leaveId, Long userId, boolean isHR) {
+        log.info("Deleting leave request ID: {}, userId: {}, isHR: {}", leaveId, userId, isHR);
 
-        LeaveRequest leaveRequest = leaveRequestRepository.findById(requestId)
-                .orElseThrow(() -> new ResourceNotFoundException("Leave request not found with ID: " + requestId));
+        Leave leave = leaveRepository.findById(leaveId)
+                .orElseThrow(() -> new ResourceNotFoundException("Leave request not found with ID: " + leaveId));
 
-        if (!isHR && !leaveRequest.getUserId().equals(userId)) {
+        log.info("Found leave request - Leave.userId: {}, Leave.status: {}", leave.getUserId(), leave.getStatus());
+
+        if (!isHR && !leave.getUserId().equals(userId)) {
+            log.warn("Unauthorized delete attempt - Leave.userId: {}, Request userId: {}", leave.getUserId(), userId);
             throw new UnauthorizedException("You can only delete your own requests");
         }
 
-        if (!isHR && leaveRequest.getStatus() != RequestStatus.PENDING) {
+        if (!isHR && leave.getStatus() != RequestStatus.PENDING) {
+            log.warn("Cannot delete non-pending request - Status: {}", leave.getStatus());
             throw new IllegalArgumentException("Can delete only pending requests");
         }
 
-        leaveRequestRepository.delete(leaveRequest);
+        try {
+            leaveRepository.delete(leave);
+            log.info("Leave request {} deleted successfully", leaveId);
+        } catch (Exception e) {
+            log.error("Error deleting leave request {}: {}", leaveId, e.getMessage(), e);
+            throw e;
+        }
     }
 
     /**
@@ -239,13 +250,14 @@ public class LeaveService {
                                                               int page, int size) {
         log.info("Fetching leave requests for user ID: {}", userId);
         Pageable pageable = PageRequest.of(page, size);
-        Page<LeaveRequest> requests = leaveRequestRepository.searchLeaveRequests(
+        Page<Leave> leaves = leaveRepository.searchLeaves(
                 userId, leaveType, null, fromDate, toDate, pageable);
-        return requests.map(this::mapToResponse);
+        return leaves.map(this::mapToResponse);
     }
 
     /**
      * Get leave balance
+     * Calculated from approved leaves and monthly allocations
      */
     public LeaveBalanceResponse getLeaveBalance(Long userId, Integer year, Integer month) {
         log.info("Fetching leave balance for user ID: {}, year: {}, month: {}", userId, year, month);
@@ -253,49 +265,62 @@ public class LeaveService {
         if (year == null) year = LocalDate.now().getYear();
         if (month == null) month = LocalDate.now().getMonthValue();
 
-        Integer finalYear = year;
-        Integer finalMonth = month;
-        LeaveBalance balance = leaveBalanceRepository
-                .findByUserIdAndYearAndMonth(userId, year, month)
-                .orElseGet(() -> createDefaultBalance(userId, finalYear, finalMonth));
+        // Calculate allocated leaves (1.5 days per month)
+        double allocatedLeaves = calculateAllocatedLeaves(userId, year, month);
+        
+        // Calculate used leaves (approved leaves)
+        Double usedLeaves = leaveRepository.getTotalLeaveDaysByUserAndMonth(userId, RequestStatus.APPROVED, year, month);
+        if (usedLeaves == null) usedLeaves = 0.0;
 
-        double totalBalance = balance.getPrimaryLeave() + balance.getSecondaryLeave() + balance.getCarryForward();
+        // Calculate balance
+        double balance = allocatedLeaves - usedLeaves;
+
+        // Separate primary (Jan-Jul) and secondary (Aug-Dec)
+        double primaryLeave = 0.0;
+        double secondaryLeave = 0.0;
+        if (month >= 1 && month <= 7) {
+            primaryLeave = balance;
+        } else {
+            secondaryLeave = balance;
+        }
 
         return LeaveBalanceResponse.builder()
-                .userId(balance.getUserId())
-                .year(balance.getYear())
-                .month(balance.getMonth())
-                .primaryLeave(balance.getPrimaryLeave())
-                .secondaryLeave(balance.getSecondaryLeave())
-                .carryForward(balance.getCarryForward())
-                .totalBalance(totalBalance)
+                .userId(userId)
+                .year(year)
+                .month(month)
+                .primaryLeave(primaryLeave)
+                .secondaryLeave(secondaryLeave)
+                .carryForward(0.0) // Can be calculated from previous year if needed
+                .totalBalance(balance)
                 .build();
     }
 
     /**
      * Award leaves (Admin only)
-     * Awarded leaves go to secondary leave balance
+     * Creates a leave record with status APPROVED and leave_type COMP_OFF
      */
     @Transactional
     public void awardLeaves(Long userId, Double days, String description) {
         log.info("Awarding {} days leave to user ID: {}", days, userId);
 
-        LocalDate now = LocalDate.now();
-        LeaveBalance balance = leaveBalanceRepository
-                .findByUserIdAndYearAndMonth(userId, now.getYear(), now.getMonthValue())
-                .orElseGet(() -> createDefaultBalance(userId, now.getYear(), now.getMonthValue()));
-
-        balance.setSecondaryLeave(balance.getSecondaryLeave() + days);
-        leaveBalanceRepository.save(balance);
-
-        // Create transaction
-        LeaveTransaction transaction = LeaveTransaction.builder()
+        LocalDate today = LocalDate.now();
+        
+        // Create a leave record for awarded leaves
+        Leave awardedLeave = Leave.builder()
                 .userId(userId)
-                .transactionType("AWARD")
-                .secondaryLeaveChange(days)
-                .description(description)
+                .leaveType(LeaveType.COMP_OFF)
+                .fromDate(today)
+                .toDate(today)
+                .isHalfDay(false)
+                .comments(description != null ? description : "Admin awarded leave")
+                .status(RequestStatus.APPROVED)
+                .leaveDays(days)
+                .approverId(0L) // SYSTEM
+                .approverType("ADMIN")
+                .approvedAt(LocalDateTime.now())
                 .build();
-        leaveTransactionRepository.save(transaction);
+
+        leaveRepository.save(awardedLeave);
     }
 
     /**
@@ -319,77 +344,53 @@ public class LeaveService {
 
     /**
      * Get current leave balance
+     * Calculated from monthly allocations minus approved leaves
      */
     private double getCurrentLeaveBalance(Long userId) {
         LocalDate now = LocalDate.now();
-        LeaveBalance balance = leaveBalanceRepository
-                .findByUserIdAndYearAndMonth(userId, now.getYear(), now.getMonthValue())
-                .orElseGet(() -> createDefaultBalance(userId, now.getYear(), now.getMonthValue()));
+        int year = now.getYear();
+        int month = now.getMonthValue();
 
-        return balance.getPrimaryLeave() + balance.getSecondaryLeave() + balance.getCarryForward();
+        // Calculate allocated leaves
+        double allocatedLeaves = calculateAllocatedLeaves(userId, year, month);
+        
+        // Calculate used leaves (approved leaves for current year)
+        Double usedLeaves = leaveRepository.getTotalLeaveDaysByUserAndYear(userId, RequestStatus.APPROVED, year);
+        if (usedLeaves == null) usedLeaves = 0.0;
+
+        return allocatedLeaves - usedLeaves;
     }
 
     /**
-     * Deduct leave from balance
-     * Primary leave deducted first, then secondary
+     * Calculate allocated leaves for user
+     * 1.5 days per month from Jan to current month
      */
-    @Transactional
-    private void deductLeaveBalance(LeaveRequest leaveRequest) {
-        double leaveDays = calculateLeaveDays(leaveRequest.getFromDate(), leaveRequest.getToDate(), leaveRequest.getIsHalfDay());
-
-        LocalDate now = LocalDate.now();
-        LeaveBalance balance = leaveBalanceRepository
-                .findByUserIdAndYearAndMonth(leaveRequest.getUserId(), now.getYear(), now.getMonthValue())
-                .orElseGet(() -> createDefaultBalance(leaveRequest.getUserId(), now.getYear(), now.getMonthValue()));
-
-        double primaryDeduction = Math.min(leaveDays, balance.getPrimaryLeave());
-        double secondaryDeduction = leaveDays - primaryDeduction;
-
-        balance.setPrimaryLeave(balance.getPrimaryLeave() - primaryDeduction);
-        balance.setSecondaryLeave(balance.getSecondaryLeave() - secondaryDeduction);
-        leaveBalanceRepository.save(balance);
-
-        // Create transaction
-        LeaveTransaction transaction = LeaveTransaction.builder()
-                .userId(leaveRequest.getUserId())
-                .requestId(leaveRequest.getId())
-                .transactionType("DEDUCTION")
-                .primaryLeaveChange(-primaryDeduction)
-                .secondaryLeaveChange(-secondaryDeduction)
-                .description("Leave deduction for request: " + leaveRequest.getId())
-                .build();
-        leaveTransactionRepository.save(transaction);
+    private double calculateAllocatedLeaves(Long userId, Integer year, Integer month) {
+        // For simplicity, calculate 1.5 days per month from Jan to current month
+        // In production, this should track actual monthly allocations
+        return month * MONTHLY_LEAVE_ALLOCATION;
     }
 
     /**
-     * Create default balance
+     * Map Leave entity to LeaveRequestResponse DTO
      */
-    private LeaveBalance createDefaultBalance(Long userId, Integer year, Integer month) {
-        LeaveBalance balance = LeaveBalance.builder()
-                .userId(userId)
-                .year(year)
-                .month(month)
-                .primaryLeave(0.0)
-                .secondaryLeave(0.0)
-                .carryForward(0.0)
-                .build();
-        return leaveBalanceRepository.save(balance);
-    }
-
-    private LeaveRequestResponse mapToResponse(LeaveRequest request) {
+    private LeaveRequestResponse mapToResponse(Leave leave) {
         return LeaveRequestResponse.builder()
-                .id(request.getId())
-                .userId(request.getUserId())
-                .leaveType(request.getLeaveType())
-                .fromDate(request.getFromDate())
-                .toDate(request.getToDate())
-                .isHalfDay(request.getIsHalfDay())
-                .comments(request.getComments())
-                .status(request.getStatus())
-                .referenceFileUrl(request.getReferenceFileUrl())
-                .createdAt(request.getCreatedAt())
-                .updatedAt(request.getUpdatedAt())
+                .id(leave.getId())
+                .userId(leave.getUserId())
+                .leaveType(leave.getLeaveType())
+                .fromDate(leave.getFromDate())
+                .toDate(leave.getToDate())
+                .isHalfDay(leave.getIsHalfDay())
+                .comments(leave.getComments())
+                .status(leave.getStatus())
+                .referenceFileUrl(leave.getReferenceFileUrl())
+                .approverId(leave.getApproverId())
+                .approverType(leave.getApproverType())
+                .rejectionMessage(leave.getRejectionMessage())
+                .approvedAt(leave.getApprovedAt())
+                .createdAt(leave.getCreatedAt())
+                .updatedAt(leave.getUpdatedAt())
                 .build();
     }
 }
-

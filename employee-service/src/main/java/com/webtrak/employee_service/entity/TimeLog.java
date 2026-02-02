@@ -17,10 +17,10 @@ import java.time.LocalDateTime;
  */
 @Entity
 @Table(name = "time_logs", indexes = {
-    @Index(name = "idx_user_project_date", columnList = "user_id, project_id, log_date"),
-    @Index(name = "idx_user_id", columnList = "user_id"),
-    @Index(name = "idx_project_id", columnList = "project_id"),
-    @Index(name = "idx_status", columnList = "status")
+    @Index(name = "idx_time_logs_user_project_date", columnList = "user_id, project_id, log_date"),
+    @Index(name = "idx_time_logs_user_id", columnList = "user_id"),
+    @Index(name = "idx_time_logs_project_id", columnList = "project_id"),
+    @Index(name = "idx_time_logs_status", columnList = "status")
 })
 @Data
 @NoArgsConstructor

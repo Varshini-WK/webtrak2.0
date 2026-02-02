@@ -41,8 +41,9 @@ public class LeaveController {
             @RequestHeader("Authorization") String authHeader) {
 
         Long userId = extractUserIdFromAuthHeader(authHeader);
+        log.info("JWT userId extracted: {}", userId);
 
-        LeaveRequestResponse response = leaveService.createLeaveRequest(request, String.valueOf(userId));
+        LeaveRequestResponse response = leaveService.createLeaveRequest(request, userId);
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 
@@ -87,7 +88,11 @@ public class LeaveController {
             @RequestHeader("Authorization") String authHeader) {
 
         Long userId = extractUserIdFromAuthHeader(authHeader);
-        boolean isHR = requestApproverType(authHeader).equals("HR");
+        log.info("Delete request - Leave ID: {}, JWT userId: {}", id, userId);
+        
+        String approverType = requestApproverType(authHeader);
+        boolean isHR = "HR".equals(approverType);
+        log.info("User role: {}, isHR: {}", approverType, isHR);
 
         leaveService.deleteLeaveRequest(id, userId, isHR);
         return ResponseEntity.noContent().build();
@@ -160,11 +165,15 @@ public class LeaveController {
 
     /**
      * Determine approver type (HR or MANAGER) from JWT roles
+     * Returns "HR" if user has HR role, "MANAGER" if MANAGER role, otherwise "EMPLOYEE"
      */
     private String requestApproverType(String authHeader) {
         String token = authHeader.replace("Bearer ", "");
         List<String> roles = jwtUtil.getRolesFromToken(token);
-        if (roles.contains("ROLE_HR")) return "HR";
-        else return "MANAGER";
+        if (roles != null) {
+            if (roles.contains("ROLE_HR") || roles.contains("HR")) return "HR";
+            if (roles.contains("ROLE_MANAGER") || roles.contains("MANAGER")) return "MANAGER";
+        }
+        return "EMPLOYEE";
     }
 }

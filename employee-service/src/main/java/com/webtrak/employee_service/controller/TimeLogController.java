@@ -5,6 +5,7 @@ import com.webtrak.employee_service.dto.request.CreateTimeLogRequest;
 import com.webtrak.employee_service.dto.response.TimeLogResponse;
 import com.webtrak.employee_service.enum_.TimeLogStatus;
 import com.webtrak.employee_service.service.TimeLogService;
+import com.webtrak.employee_service.util.JwtUtil;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -15,10 +16,10 @@ import org.springframework.data.domain.Page;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDate;
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/timelogs")
@@ -28,14 +29,26 @@ import java.time.LocalDate;
 public class TimeLogController {
 
     private final TimeLogService timeLogService;
+    private final JwtUtil jwtUtil;
+
+    private Long getUserIdFromHeader(String authHeader) {
+        String token = authHeader.replace("Bearer ", "");
+        return jwtUtil.getUserIdFromToken(token);
+    }
+
+    private List<String> getRolesFromHeader(String authHeader) {
+        String token = authHeader.replace("Bearer ", "");
+        return jwtUtil.getRolesFromToken(token);
+    }
 
     @PostMapping
     @Operation(summary = "Create time log entry", description = "Employees can log time for allocated projects")
     @SecurityRequirement(name = "bearerAuth")
     public ResponseEntity<TimeLogResponse> createTimeLog(
             @Valid @RequestBody CreateTimeLogRequest request,
-            Authentication authentication) {
-        Long userId = Long.parseLong(authentication.getName());
+            @RequestHeader("Authorization") String authHeader) {
+
+        Long userId = getUserIdFromHeader(authHeader);
         TimeLogResponse response = timeLogService.createTimeLog(request, userId);
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
@@ -47,8 +60,9 @@ public class TimeLogController {
     public ResponseEntity<TimeLogResponse> approveTimeLog(
             @PathVariable Long id,
             @Valid @RequestBody ApproveTimeLogRequest request,
-            Authentication authentication) {
-        Long approverId = Long.parseLong(authentication.getName());
+            @RequestHeader("Authorization") String authHeader) {
+
+        Long approverId = getUserIdFromHeader(authHeader);
         TimeLogResponse response = timeLogService.approveTimeLog(id, request, approverId);
         return ResponseEntity.ok(response);
     }
@@ -63,8 +77,9 @@ public class TimeLogController {
             @RequestParam LocalDate fromDate,
             @RequestParam LocalDate toDate,
             @Valid @RequestBody ApproveTimeLogRequest request,
-            Authentication authentication) {
-        Long approverId = Long.parseLong(authentication.getName());
+            @RequestHeader("Authorization") String authHeader) {
+
+        Long approverId = getUserIdFromHeader(authHeader);
         timeLogService.batchApproveTimeLogs(userId, projectId, fromDate, toDate, request, approverId);
         return ResponseEntity.ok().build();
     }
@@ -75,8 +90,9 @@ public class TimeLogController {
     public ResponseEntity<TimeLogResponse> updateTimeLog(
             @PathVariable Long id,
             @Valid @RequestBody CreateTimeLogRequest request,
-            Authentication authentication) {
-        Long userId = Long.parseLong(authentication.getName());
+            @RequestHeader("Authorization") String authHeader) {
+
+        Long userId = getUserIdFromHeader(authHeader);
         TimeLogResponse response = timeLogService.updateTimeLog(id, request, userId);
         return ResponseEntity.ok(response);
     }
@@ -86,8 +102,9 @@ public class TimeLogController {
     @SecurityRequirement(name = "bearerAuth")
     public ResponseEntity<Void> deleteTimeLog(
             @PathVariable Long id,
-            Authentication authentication) {
-        Long userId = Long.parseLong(authentication.getName());
+            @RequestHeader("Authorization") String authHeader) {
+
+        Long userId = getUserIdFromHeader(authHeader);
         timeLogService.deleteTimeLog(id, userId);
         return ResponseEntity.noContent().build();
     }
@@ -103,10 +120,12 @@ public class TimeLogController {
             @RequestParam(required = false) TimeLogStatus status,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size,
-            Authentication authentication) {
+            @RequestHeader("Authorization") String authHeader) {
+
         if (userId == null) {
-            userId = Long.parseLong(authentication.getName());
+            userId = getUserIdFromHeader(authHeader);
         }
+
         Page<TimeLogResponse> response = timeLogService.getTimeLogsByUser(
                 userId, projectId, fromDate, toDate, status, page, size);
         return ResponseEntity.ok(response);
@@ -123,6 +142,7 @@ public class TimeLogController {
             @RequestParam(required = false) TimeLogStatus status,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
+
         Page<TimeLogResponse> response = timeLogService.getTimeLogsByProject(
                 projectId, fromDate, toDate, status, page, size);
         return ResponseEntity.ok(response);
@@ -134,12 +154,13 @@ public class TimeLogController {
     public ResponseEntity<Double> getTotalHoursByDate(
             @RequestParam(required = false) Long userId,
             @RequestParam LocalDate date,
-            Authentication authentication) {
+            @RequestHeader("Authorization") String authHeader) {
+
         if (userId == null) {
-            userId = Long.parseLong(authentication.getName());
+            userId = getUserIdFromHeader(authHeader);
         }
+
         Double totalHours = timeLogService.getTotalHoursByDate(userId, date);
         return ResponseEntity.ok(totalHours);
     }
 }
-

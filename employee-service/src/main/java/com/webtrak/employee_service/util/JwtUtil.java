@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.function.Function;
@@ -46,9 +47,22 @@ public class JwtUtil {
 
     /**
      * Extract roles from JWT claims
+     * Handles both string and list formats
      */
     public List<String> getRolesFromToken(String token) {
-        return getClaimFromToken(token, claims -> claims.get("roles", List.class));
+        Object rolesObj = getClaimFromToken(token, claims -> claims.get("roles"));
+        if (rolesObj == null) {
+            return List.of();
+        }
+        if (rolesObj instanceof List) {
+            return (List<String>) rolesObj;
+        }
+        if (rolesObj instanceof String) {
+            // Handle comma-separated roles or single role
+            String rolesStr = (String) rolesObj;
+            return Arrays.asList(rolesStr.split(","));
+        }
+        return List.of();
     }
 
     /**
