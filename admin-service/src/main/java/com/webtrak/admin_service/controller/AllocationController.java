@@ -71,19 +71,21 @@ public class AllocationController {
     }
 
     @GetMapping
-    @Operation(summary = "Search allocations", description = "HR can view all allocations with filters")
+    @Operation(summary = "Search allocations", description = "HR can view all allocations with filters. Filter by project code, user email, allocation type, role, search term.")
     @SecurityRequirement(name = "bearerAuth")
     @PreAuthorize("hasRole('HR')")
     public ResponseEntity<Page<AllocationResponse>> searchAllocations(
             @RequestParam(required = false) Long projectId,
+            @RequestParam(required = false) String projectCode,
             @RequestParam(required = false) Long userId,
+            @RequestParam(required = false) String userEmail,
             @RequestParam(required = false) AllocationType allocationType,
             @RequestParam(required = false) String role,
             @RequestParam(required = false) String searchTerm,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         Page<AllocationResponse> response = allocationService.searchAllocations(
-                projectId, userId, allocationType, role, searchTerm, page, size);
+                projectId, projectCode, userId, userEmail, allocationType, role, searchTerm, page, size);
         return ResponseEntity.ok(response);
     }
 

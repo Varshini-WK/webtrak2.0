@@ -193,14 +193,18 @@ public class AllocationService {
 
     /**
      * Search allocations with filters
+     * HR can filter by: project code, user email, allocation type, role, search term
      */
-    public Page<AllocationResponse> searchAllocations(Long projectId, Long userId,
+    public Page<AllocationResponse> searchAllocations(Long projectId, String projectCode,
+                                                       Long userId, String userEmail,
                                                        AllocationType allocationType, String role,
                                                        String searchTerm, int page, int size) {
         log.info("Searching allocations with filters");
         Pageable pageable = PageRequest.of(page, size);
+        // Convert enum to string for native query
+        String allocationTypeStr = allocationType != null ? allocationType.name() : null;
         Page<Allocation> allocations = allocationRepository.searchAllocations(
-                projectId, userId, allocationType, role, searchTerm, pageable);
+                projectId, projectCode, userId, userEmail, allocationTypeStr, role, searchTerm, pageable);
         return allocations.map(this::mapToResponse);
     }
 
@@ -276,14 +280,31 @@ public class AllocationService {
 
     /**
      * Validate allocation type rules
+     * - STAFFING allocation type only for STAFFING projects
+     * - STAFFING projects can only have STAFFING or LOCKED allocations
      */
     private void validateAllocationTypeRules(CreateAllocationRequest request) {
+        // Skip validation for BENCH allocations (project is null)
+        if (request.getAllocationType() == AllocationType.BENCH || request.getProjectId() == null) {
+            return;
+        }
+
+        Project project = projectRepository.findById(request.getProjectId())
+                .orElseThrow(() -> new ResourceNotFoundException("Project not found with ID: " + request.getProjectId()));
+
         // STAFFING allocation type only for STAFFING projects
-        // STAFFING projects can only have STAFFING or LOCKED allocations
-        // This validation would require project-service integration
-        // For now, basic validation
         if (request.getAllocationType() == AllocationType.STAFFING) {
-            // In production, validate project type is STAFFING
+            if (project.getProjectType() != com.webtrak.admin_service.enum_.ProjectType.STAFFING) {
+                throw new IllegalArgumentException("STAFFING allocation type is only allowed for STAFFING projects");
+            }
+        }
+
+        // STAFFING projects can only have STAFFING or LOCKED allocations
+        if (project.getProjectType() == com.webtrak.admin_service.enum_.ProjectType.STAFFING) {
+            if (request.getAllocationType() != AllocationType.STAFFING && 
+                request.getAllocationType() != AllocationType.LOCKED) {
+                throw new IllegalArgumentException("STAFFING projects can only have STAFFING or LOCKED allocations");
+            }
         }
     }
 

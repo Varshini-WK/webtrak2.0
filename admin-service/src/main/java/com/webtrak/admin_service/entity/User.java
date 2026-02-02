@@ -1,6 +1,5 @@
 package com.webtrak.admin_service.entity;
 
-import com.webtrak.admin_service.enum_.Role;
 import com.webtrak.admin_service.enum_.UserStatus;
 import com.webtrak.admin_service.enum_.UserType;
 import jakarta.persistence.*;
@@ -12,8 +11,6 @@ import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
 import java.time.LocalDateTime;
-import java.util.HashSet;
-import java.util.Set;
 
 /**
  * User Entity
@@ -40,7 +37,7 @@ public class User {
     @Column(name = "email", unique = true, nullable = false)
     private String email;
 
-    @Column(name = "password", nullable = false)
+    @Column(name = "password_hash", nullable = false)
     private String password;
 
     @Column(name = "first_name", nullable = false)
@@ -58,12 +55,9 @@ public class User {
     @Builder.Default
     private UserStatus status = UserStatus.ACTIVE;
 
-    @ElementCollection(fetch = FetchType.EAGER)
-    @CollectionTable(name = "user_roles", joinColumns = @JoinColumn(name = "user_id"))
-    @Column(name = "role")
-    @Enumerated(EnumType.STRING)
-    @Builder.Default
-    private Set<Role> roles = new HashSet<>();
+    @ManyToOne(fetch = FetchType.EAGER)
+    @JoinColumn(name = "role_id", nullable = false)
+    private Role role;
 
     @Column(name = "profile_picture_url")
     private String profilePictureUrl;
@@ -89,24 +83,38 @@ public class User {
     private String createdBy;
 
     /**
-     * Adds a role to the user
+     * Sets the role for the user
      */
-    public void addRole(Role role) {
-        this.roles.add(role);
+    public void setRole(Role role) {
+        this.role = role;
     }
 
     /**
-     * Removes a role from the user
+     * Checks if user has a specific role by role name
      */
-    public void removeRole(Role role) {
-        this.roles.remove(role);
+    public boolean hasRole(String roleName) {
+        return this.role != null && this.role.getRoleName().equals(roleName);
     }
 
     /**
-     * Checks if user has a specific role
+     * Checks if user has ADMIN role
      */
-    public boolean hasRole(Role role) {
-        return this.roles.contains(role);
+    public boolean isAdmin() {
+        return hasRole("ADMIN");
+    }
+
+    /**
+     * Checks if user has HR role
+     */
+    public boolean isHr() {
+        return hasRole("HR");
+    }
+
+    /**
+     * Checks if user has MANAGER role
+     */
+    public boolean isManager() {
+        return hasRole("MANAGER");
     }
 }
 

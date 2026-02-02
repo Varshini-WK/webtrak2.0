@@ -78,5 +78,16 @@ public class ProjectController {
         Page<ProjectResponse> response = projectService.getProjectsByManager(managerId, page, size);
         return ResponseEntity.ok(response);
     }
+
+    @GetMapping("/user/{userId}")
+    @Operation(summary = "Get projects by user", description = "Employees can view projects assigned to them")
+    @SecurityRequirement(name = "bearerAuth")
+    public ResponseEntity<Page<ProjectResponse>> getProjectsByUserId(
+            @PathVariable Long userId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        Page<ProjectResponse> response = projectService.getProjectsByUserId(userId, page, size);
+        return ResponseEntity.ok(response);
+    }
 }
 

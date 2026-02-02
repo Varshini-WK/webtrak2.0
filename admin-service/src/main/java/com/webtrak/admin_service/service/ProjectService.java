@@ -90,6 +90,16 @@ public class ProjectService {
         return projects.map(this::mapToResponse);
     }
 
+    /**
+     * Get projects assigned to a user (employees can view projects assigned to them)
+     */
+    public Page<ProjectResponse> getProjectsByUserId(Long userId, int page, int size) {
+        log.info("Fetching projects for user ID: {}", userId);
+        Pageable pageable = PageRequest.of(page, size);
+        Page<Project> projects = projectRepository.findProjectsByUserId(userId, pageable);
+        return projects.map(this::mapToResponse);
+    }
+
     private ProjectResponse mapToResponse(Project project) {
         return ProjectResponse.builder()
                 .id(project.getId())

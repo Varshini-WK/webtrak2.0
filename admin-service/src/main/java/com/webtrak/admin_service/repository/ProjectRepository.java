@@ -30,5 +30,12 @@ public interface ProjectRepository extends JpaRepository<Project, Long> {
     Page<Project> searchProjects(@Param("searchTerm") String searchTerm, Pageable pageable);
 
     Page<Project> findByManagerId(Long managerId, Pageable pageable);
+
+    // Get projects assigned to a user (via allocations)
+    @Query("SELECT DISTINCT a.project FROM Allocation a WHERE " +
+           "a.user.id = :userId AND " +
+           "a.isActive = true AND " +
+           "a.project IS NOT NULL")
+    Page<Project> findProjectsByUserId(@Param("userId") Long userId, Pageable pageable);
 }
 

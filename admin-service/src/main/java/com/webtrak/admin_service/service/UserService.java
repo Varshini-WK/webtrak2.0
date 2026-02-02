@@ -8,11 +8,12 @@ import com.webtrak.admin_service.dto.request.ValidateCredentialsRequest;
 import com.webtrak.admin_service.dto.response.UserInfoResponse;
 import com.webtrak.admin_service.dto.response.UserListResponse;
 import com.webtrak.admin_service.dto.response.UserResponse;
+import com.webtrak.admin_service.entity.Role;
 import com.webtrak.admin_service.entity.User;
-import com.webtrak.admin_service.enum_.Role;
 import com.webtrak.admin_service.enum_.UserStatus;
 import com.webtrak.admin_service.exception.ResourceNotFoundException;
 import com.webtrak.admin_service.exception.UnauthorizedException;
+import com.webtrak.admin_service.repository.RoleRepository;
 import com.webtrak.admin_service.repository.UserRepository;
 import com.webtrak.admin_service.util.JwtUtil;
 import com.webtrak.admin_service.util.KafkaProducerUtil;
@@ -25,6 +26,8 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.HashSet;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -37,6 +40,7 @@ import java.util.stream.Collectors;
 public class UserService {
 
     private final UserRepository userRepository;
+    private final RoleRepository roleRepository;
     private final PasswordEncoder passwordEncoder;
     private final KafkaProducerUtil kafkaProducerUtil;
 
@@ -73,8 +77,10 @@ public class UserService {
                 .createdBy(createdBy)
                 .build();
 
-        // Add default role
-        user.addRole(Role.ROLE_EMPLOYEE);
+        // Set default role (EMPLOYEE)
+        Role defaultRole = roleRepository.findByRoleName("EMPLOYEE")
+                .orElseThrow(() -> new IllegalStateException("EMPLOYEE role not found in database. Please initialize roles."));
+        user.setRole(defaultRole);
 
         // Save user
         User savedUser = userRepository.save(user);
@@ -143,8 +149,8 @@ public class UserService {
                 .orElseThrow(() -> new ResourceNotFoundException("Current user not found"));
 
         if (!currentUser.getId().equals(userId) && 
-            !currentUser.hasRole(Role.HR) && 
-            !currentUser.hasRole(Role.ADMIN)) {
+            !currentUser.isHr() && 
+            !currentUser.isAdmin()) {
             throw new UnauthorizedException("You can only update your own profile");
         }
 
@@ -179,22 +185,33 @@ public class UserService {
                 .orElseThrow(() -> new ResourceNotFoundException("Current user not found"));
 
         // Only ADMIN or HR can assign roles
-        if (!currentUser.hasRole(Role.ADMIN) && !currentUser.hasRole(Role.HR)) {
+        if (!currentUser.isAdmin() && !currentUser.isHr()) {
             throw new UnauthorizedException("Only ADMIN or HR can assign roles");
         }
 
         // Only HR and ADMIN roles can be assigned via API
-        if (request.getRole() != Role.HR && request.getRole() != Role.ADMIN) {
+        String roleName = request.getRole().name(); // Convert enum to string
+        if (!roleName.equals("HR") && !roleName.equals("ADMIN")) {
             throw new IllegalArgumentException("Only HR and ADMIN roles can be assigned via API. Manager role is assigned automatically when user is allocated as manager to a project.");
         }
 
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with ID: " + userId));
 
-        user.addRole(request.getRole());
-        User updatedUser = userRepository.save(user);
+        // Find the role entity from database
+        Role role = roleRepository.findByRoleName(roleName)
+                .orElseThrow(() -> new ResourceNotFoundException("Role not found: " + roleName));
 
-        log.info("Role {} assigned to user ID: {}", request.getRole(), userId);
+        // Check if user already has this role
+        if (user.hasRole(roleName)) {
+            log.warn("User ID {} already has role {}", userId, roleName);
+            return mapToResponse(user);
+        }
+
+        // Set the role (replaces existing role)
+        user.setRole(role);
+        User updatedUser = userRepository.save(user);
+        log.info("Role {} assigned to user ID: {}", roleName, userId);
         return mapToResponse(updatedUser);
     }
 
@@ -261,12 +278,16 @@ public class UserService {
         }
 
         // Return user info (without password)
+        // Build roles set from single role (for compatibility with auth-service)
+        Set<String> roles = new HashSet<>();
+        if (user.getRole() != null) {
+            roles.add(user.getRole().getRoleName());
+        }
+        
         return UserInfoResponse.builder()
                 .id(user.getId())
                 .email(user.getEmail())
-                .roles(user.getRoles().stream()
-                        .map(role -> role.name())
-                        .collect(Collectors.toSet()))
+                .roles(roles)
                 .status(user.getStatus().name())
                 .build();
     }
@@ -275,6 +296,16 @@ public class UserService {
      * Map User entity to UserResponse DTO
      */
     private UserResponse mapToResponse(User user) {
+        // Convert single Role entity to Set<Role enum> for response
+        Set<com.webtrak.admin_service.enum_.Role> roles = new HashSet<>();
+        if (user.getRole() != null) {
+            try {
+                roles.add(com.webtrak.admin_service.enum_.Role.valueOf(user.getRole().getRoleName()));
+            } catch (IllegalArgumentException e) {
+                log.warn("Unknown role name: {}", user.getRole().getRoleName());
+            }
+        }
+        
         return UserResponse.builder()
                 .id(user.getId())
                 .employeeId(user.getEmployeeId())
@@ -283,7 +314,7 @@ public class UserService {
                 .lastName(user.getLastName())
                 .userType(user.getUserType())
                 .status(user.getStatus())
-                .roles(user.getRoles())
+                .roles(roles)
                 .profilePictureUrl(user.getProfilePictureUrl())
                 .phone(user.getPhone())
                 .department(user.getDepartment())

@@ -32,14 +32,13 @@ public class Allocation {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    // REFACTORED: Changed from Long userId to JPA relationship
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "user_id", nullable = false)
     private User user;
 
-    // REFACTORED: Changed from Long projectId to JPA relationship
+    // NOTE: project is nullable for BENCH allocations
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "project_id", nullable = false)
+    @JoinColumn(name = "project_id", nullable = true)
     private Project project;
 
     @Enumerated(EnumType.STRING)

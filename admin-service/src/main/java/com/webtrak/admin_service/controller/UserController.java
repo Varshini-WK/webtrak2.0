@@ -1,14 +1,10 @@
 package com.webtrak.admin_service.controller;
 
 import com.webtrak.admin_service.dto.request.AssignRoleRequest;
-import com.webtrak.admin_service.dto.request.CreateUserRequest;
 import com.webtrak.admin_service.dto.request.UpdateUserRequest;
 import com.webtrak.admin_service.dto.request.UserSearchRequest;
-import com.webtrak.admin_service.dto.request.ValidateCredentialsRequest;
-import com.webtrak.admin_service.dto.response.UserInfoResponse;
 import com.webtrak.admin_service.dto.response.UserListResponse;
 import com.webtrak.admin_service.dto.response.UserResponse;
-import com.webtrak.admin_service.enum_.Role;
 import com.webtrak.admin_service.service.FileUploadService;
 import com.webtrak.admin_service.service.UserService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -17,7 +13,6 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -39,45 +34,6 @@ public class UserController {
 
     private final UserService userService;
     private final FileUploadService fileUploadService;
-
-    @Value("${admin.password}")
-    private String adminPassword;
-
-    /**
-     * Public signup endpoint
-     * Allows users to register themselves (no authentication required)
-     */
-    @PostMapping("/public/signup")
-    @Operation(summary = "Public signup", description = "Register a new user account. No authentication required.")
-    public ResponseEntity<UserResponse> publicSignup(@Valid @RequestBody CreateUserRequest request) {
-        log.info("Public signup request for email: {}", request.getEmail());
-        // Use "system" as createdBy for public signups
-        UserResponse response = userService.createUser(request, "system");
-        return ResponseEntity.status(HttpStatus.CREATED).body(response);
-    }
-
-    /**
-     * Create user
-     * Only Admin can create users (requires admin password in Authorization header)
-     */
-    @PostMapping
-    @Operation(summary = "Create a new user", description = "Only Admin can create users. Requires admin password in Authorization header.")
-    @SecurityRequirement(name = "bearerAuth")
-    @PreAuthorize("hasRole('ADMIN')")
-    public ResponseEntity<UserResponse> createUser(
-            @Valid @RequestBody CreateUserRequest request,
-            @RequestHeader(value = "Authorization", required = false) String authHeader,
-            Authentication authentication) {
-
-        // Validate admin password
-        if (authHeader == null || !authHeader.equals("Bearer " + adminPassword)) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
-        }
-
-        String createdBy = authentication != null ? authentication.getName() : "admin";
-        UserResponse response = userService.createUser(request, createdBy);
-        return ResponseEntity.status(HttpStatus.CREATED).body(response);
-    }
 
     /**
      * Get user by email or employee ID
@@ -170,15 +126,5 @@ public class UserController {
         }
     }
 
-    /**
-     * Validate credentials (internal endpoint for auth-service)
-     * This endpoint is used by auth-service to validate user credentials
-     */
-    @PostMapping("/validate-credentials")
-    @Operation(summary = "Validate credentials", description = "Internal endpoint for auth-service to validate user credentials")
-    public ResponseEntity<UserInfoResponse> validateCredentials(@RequestBody ValidateCredentialsRequest request) {
-        UserInfoResponse response = userService.validateCredentials(request);
-        return ResponseEntity.ok(response);
-    }
 }
 
